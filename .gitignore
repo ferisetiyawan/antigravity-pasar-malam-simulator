@@ -1,0 +1,14 @@
+# Godot 4+ specific ignores
+.godot/
+
+# Exported binaries & local keystores
+build/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+*.swp
