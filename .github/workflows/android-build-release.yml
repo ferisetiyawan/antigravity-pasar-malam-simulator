@@ -1,0 +1,132 @@
+name: Android Build & Release (Godot 4.3)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.3-stable"
+  GODOT_TEMPLATE_DIR: "4.3.stable"
+  APK_NAME: "PasarMalamSimulator.apk"
+
+jobs:
+  build-android:
+    name: Export & Verify Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Godot 4.3 binary & Android export templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/godot-ci
+            ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATE_DIR }}
+          key: godot-${{ env.GODOT_VERSION }}-android-templates-v1
+
+      - name: Install Godot 4.3 & Android export templates
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.cache/godot-ci" "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+          BASE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+
+          curl -fSL "${BASE_URL}/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -o /tmp/godot.zip -d "$HOME/.cache/godot-ci/"
+          chmod +x "$HOME/.cache/godot-ci/Godot_v${GODOT_VERSION}_linux.x86_64"
+          ln -sf "$HOME/.cache/godot-ci/Godot_v${GODOT_VERSION}_linux.x86_64" "$HOME/.cache/godot-ci/godot"
+
+          curl -fSL "${BASE_URL}/Godot_v${GODOT_VERSION}_export_templates.tpz" -o /tmp/templates.tpz
+          unzip -o -j /tmp/templates.tpz "templates/android_*" "templates/version.txt" \
+            -d "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/"
+          rm -f /tmp/godot.zip /tmp/templates.tpz
+
+      - name: Configure Android SDK & Debug Keystore for Godot
+        run: |
+          mkdir -p "$HOME/.android" "$HOME/.config/godot" build
+
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkey -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using Android SDK: ${SDK_PATH}"
+
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" << EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${SDK_PATH}"
+          export/android/debug_keystore = "${HOME}/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import project & validate GDScript
+        run: |
+          "$HOME/.cache/godot-ci/godot" --headless --path . --import
+
+      - name: Export signed Android APK
+        run: |
+          "$HOME/.cache/godot-ci/godot" --headless --path . \
+            --export-debug "Android" "build/${APK_NAME}"
+          ls -lh "build/${APK_NAME}"
+
+      - name: Verify APK signature
+        run: |
+          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "${SDK_PATH}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          echo "Verifying with: ${APKSIGNER}"
+          "${APKSIGNER}" verify --verbose "build/${APK_NAME}"
+
+      - name: Upload APK as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PasarMalamSimulator-Android-APK
+          path: build/${{ env.APK_NAME }}
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cat > /tmp/release_notes.md << EOF
+          ## Pasar Malam Simulator ${TAG} (Godot 4.3 Android)
+
+          Stylized 3D Indonesian Night Market (*Pasar Malam*) management & physics comedy simulator for Android.
+
+          ### Included Features
+          - **24-Hour Day/Night Loop:** Daytime logistics (*Pertamini Solar*, *Pak RT* permits, *Motor TOA* promos) & Nighttime carnival operations (Watt grid load, *Mati Lampu Total* blackouts, chaotic events).
+          - **12 Tier 1–3 Rides & Stalls:** *Odong-Odong*, *Pancing Bebek*, *Lempar Gelang*, *Telur Gulung*, *Bianglala*, *Komedi Putar*, *Rumah Hantu*, *Arumanis*, *Kora-Kora*, *Tong Setan*, *Ombak Banyu*, and *Istana Balon*.
+          - **Indonesian NPC Archetypes & Ragdoll Physics:** *Bocil Kematian*, *Emak-Emak Rempong*, *Pasangan Bucin*, *Preman Kampung*, *Joki Tong Setan*, *Korban Kora-Kora*, *Copet*, and *Anak Hilang*.
+          - **Viral Hooks:** Overclock throttle (\`0%–150%\`) ragdoll launches & **Foto Momen Kocak** freeze-frame meme captures.
+
+          ### Installation on Android
+          1. Download \`${APK_NAME}\` from the **Assets** section below.
+          2. Enable **Install from unknown sources** when prompted and install (\`arm64-v8a\` & \`armeabi-v7a\`).
+          3. Or install via ADB: \`adb install -r ${APK_NAME}\`
+          EOF
+
+          gh release create "${TAG}" "build/${APK_NAME}" \
+            --title "${TAG} — Pasar Malam Simulator (Android APK)" \
+            --notes-file /tmp/release_notes.md
